@@ -15,3 +15,9 @@ Numbered, newest last. A deviation from the design is recorded here before it is
 - Ekko's LLM correction (`correct=true`) is not offered: it adds 1–17 s, it would make AI Hub store the text, and the app already has its own refinement.
 - The app never changes Ekko's shared personal vocabulary (`PUT /v1/vocabulary`); per-user terms go in the Keywords setting, sent with each request.
 - Streaming (`/v1/stream`) becomes the default way to use Ekko in a follow-up PR, with this batch upload as its fallback. See `ekko-provider-plan.md`.
+
+## D-002 — Every Ekko stream failure falls back to the upload (2026-12-11)
+
+**Decision.** When Ekko's live stream fails for any reason (an error frame such as `busy`, `bad_request` or `model_not_found`, a refused handshake, a dropped connection, an early close, or no clean close within 5 s of Stop), the recording goes on and its WAV is uploaded to `POST /v1/audio/transcriptions` after Stop. A stream failure never aborts the recording. This replaces the plan's "`bad_request` and `model_not_found` abort the recording".
+
+**Why.** The upload needs neither the stream's `start` message nor the `stream` model alias, so it can still succeed when the stream cannot, and aborting would throw away what the user said. Deepgram aborts on a rejection because its upload uses the same key and parameters and would fail the same way; Ekko's does not. Streamed text is trusted only after `stop` is followed by a clean close (code 1000); a half-recognized partial is worse than the uploaded transcript, so Deepgram's "1.5 s idle, promote the interim" rule is not copied.

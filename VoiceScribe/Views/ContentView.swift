@@ -18,8 +18,10 @@ struct ContentView: View {
     @State private var transcriptionTask: Task<Void, Never>?
     @State private var refinementTask: Task<Void, Never>?
     @State private var toastTask: Task<Void, Never>?
-    /// The live connection of a recording with a streaming provider (Deepgram); nil otherwise.
-    @State private var deepgramStream: DeepgramStream?
+    /// The live connection of a recording with a streaming provider (Deepgram, or Ekko in live mode); nil otherwise.
+    @State private var liveStream: (any LiveTranscriptionStream)?
+    /// Set when Ekko's live stream fails mid-recording: the live text stops, and Stop uploads the WAV.
+    @State private var liveStreamInterrupted = false
     /// How much of the editor's tail is a live interim result, drawn dimmed.
     @State private var liveDimmedLength = 0
     /// True while a click on the STT badge is testing the provider.
@@ -56,7 +58,7 @@ struct ContentView: View {
             transcriptionTask?.cancel()
             refinementTask?.cancel()
             toastTask?.cancel()
-            deepgramStream?.cancel()
+            liveStream?.cancel()
             removeSpaceKeyMonitor()
             removeMouseMonitor()
         }
@@ -253,7 +255,7 @@ struct ContentView: View {
             }
 
             // Loading overlays. None over a live transcript that is finalizing: its text is the progress.
-            if appState.isTranscribing && !(deepgramStream != nil && appState.deepgramLiveTranscript) {
+            if appState.isTranscribing && !isShowingLiveText {
                 loadingOverlay(text: "Transcribing audio…", icon: "waveform")
             }
             if appState.isRefining {
@@ -640,20 +642,48 @@ struct ContentView: View {
         startRecorder(status: "Recording (append)…")
     }
 
-    /// Starts the microphone. Deepgram also gets its connection, which receives the audio as it is
-    /// recorded; a missing key fails here, before anything starts.
+    /// Starts the microphone. A streaming provider (Deepgram, or Ekko in live mode) also gets its
+    /// connection, which receives the audio as it is recorded; a missing key fails here, before
+    /// anything starts.
     private func startRecorder(status: String) {
         do {
-            let stream = appState.sttProvider == .deepgram ? try makeDeepgramStream() : nil
-            try recorder.startRecording(onPCM16Chunk: stream?.send)
+            let stream = try makeLiveStream()
+            try recorder.startRecording(onPCM16Chunk: stream.map { stream in { chunk in stream.send(chunk) } })
             stream?.connect()
-            deepgramStream = stream
+            liveStream = stream
+            liveStreamInterrupted = false
             liveDimmedLength = 0
             appState.isRecording = true
             appState.statusMessage = status
         } catch {
             showErrorAlert(error.localizedDescription)
         }
+    }
+
+    /// The stream for this recording, or nil when the provider uploads after Stop.
+    private func makeLiveStream() throws -> (any LiveTranscriptionStream)? {
+        switch appState.sttProvider {
+        case .deepgram:
+            return try makeDeepgramStream()
+        case .ekko:
+            return appState.ekkoMode == .stream ? try makeEkkoStream() : nil
+        }
+    }
+
+    private func makeEkkoStream() throws -> EkkoStream {
+        let stream = try EkkoStream(baseURL: appState.ekkoBaseURL,
+                                    language: appState.ekkoLanguage,
+                                    keywords: appState.ekkoKeywordList,
+                                    removeFillers: appState.ekkoRemoveFillers)
+        stream.onUpdate = { transcript in showLiveTranscript(transcript) }
+        stream.onInterrupted = { error in
+            // The recording goes on: after Stop its WAV is uploaded instead (D-002).
+            liveStreamInterrupted = true
+            liveDimmedLength = 0
+            appState.statusMessage = "Live text stopped; the recording will be transcribed after Stop"
+            print("[Ekko] Live text interrupted: \(error.localizedDescription)")
+        }
+        return stream
     }
 
     private func makeDeepgramStream() throws -> DeepgramStream {
@@ -669,10 +699,23 @@ struct ContentView: View {
         return stream
     }
 
-    /// Shows a Deepgram transcript as it arrives (live mode): finished words in the normal color,
-    /// the ones still being recognized dimmed.
+    /// Whether the selected provider shows its transcript while recording (and while finalizing).
+    private var showsLiveText: Bool {
+        switch appState.sttProvider {
+        case .deepgram: return appState.deepgramLiveTranscript
+        case .ekko:     return appState.ekkoMode == .stream && appState.ekkoLiveTranscript
+        }
+    }
+
+    /// True while a live transcript is on screen and still good: the loading overlay stays hidden.
+    private var isShowingLiveText: Bool {
+        liveStream != nil && showsLiveText && !liveStreamInterrupted
+    }
+
+    /// Shows a live transcript as it arrives: finished words in the normal color, the ones still
+    /// being recognized dimmed.
     private func showLiveTranscript(_ transcript: TranscriptAccumulator) {
-        guard appState.deepgramLiveTranscript else { return }
+        guard showsLiveText, !liveStreamInterrupted else { return }
         appState.transcribedText = recordedText(transcript.text)
         liveDimmedLength = transcript.interimLength
     }
@@ -690,17 +733,17 @@ struct ContentView: View {
 
     private func stopAndTranscribe() {
         guard let audioURL = recorder.stopRecording() else {
-            deepgramStream?.cancel()
-            deepgramStream = nil
+            liveStream?.cancel()
+            liveStream = nil
             appState.isRecording = false
             appState.statusMessage = "No audio captured"
             return
         }
 
-        let stream = deepgramStream
+        let stream = liveStream
         appState.isRecording = false
         appState.isTranscribing = true
-        appState.statusMessage = stream == nil ? "Transcribing…" : "Finalizing…"
+        appState.statusMessage = stream == nil || liveStreamInterrupted ? "Transcribing…" : "Finalizing…"
 
         transcriptionTask?.cancel()
         transcriptionTask = Task {
@@ -711,7 +754,7 @@ struct ContentView: View {
                 appState.isTranscribing = false
                 recorder.cleanupTempFile()
                 liveDimmedLength = 0
-                if deepgramStream === stream { deepgramStream = nil }
+                if liveStream === stream { liveStream = nil }
             }
             do {
                 let text: String
@@ -847,8 +890,8 @@ struct ContentView: View {
         // or overwrite the clipboard. The tasks' defer blocks also reset these flags.
         transcriptionTask?.cancel()
         refinementTask?.cancel()
-        deepgramStream?.cancel()
-        deepgramStream = nil
+        liveStream?.cancel()
+        liveStream = nil
         liveDimmedLength = 0
         endEditing()
         appState.isTranscribing = false
@@ -913,8 +956,8 @@ struct ContentView: View {
     private func abortRecording() {
         transcriptionTask?.cancel()
         refinementTask?.cancel()
-        deepgramStream?.cancel()
-        deepgramStream = nil
+        liveStream?.cancel()
+        liveStream = nil
         liveDimmedLength = 0
         _ = recorder.stopRecording()
         recorder.cleanupTempFile()

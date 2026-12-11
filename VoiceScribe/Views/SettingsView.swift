@@ -101,6 +101,15 @@ struct SettingsView: View {
                 }
 
                 Section("Recognition") {
+                    Picker("Transcription", selection: $appState.ekkoMode) {
+                        ForEach(EkkoMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    if appState.ekkoMode == .stream {
+                        Toggle("Show live transcript while recording", isOn: $appState.ekkoLiveTranscript)
+                        Toggle("Remove filler words and stutters", isOn: $appState.ekkoRemoveFillers)
+                    }
                     Picker("Language", selection: $appState.ekkoLanguage) {
                         ForEach(EkkoLanguage.allCases) { language in
                             Text(language.displayName).tag(language)
@@ -110,11 +119,14 @@ struct SettingsView: View {
                               prompt: Text("Brewer, homelab, Kubernetes"), axis: .vertical)
                         .lineLimit(1...4)
 
-                    Text("Auto-detect handles Chinese and English in the same sentence. Keywords (comma-separated) help Ekko spell names and jargon.")
+                    Text(appState.ekkoMode == .stream
+                         ? "Live mode shows the words as you speak (the ones still being recognized are dimmed) and uses your personal vocabulary on the Ekko server. If the live connection fails, the recording is uploaded after Stop instead. Auto-detect handles Chinese and English in the same sentence. Keywords (comma-separated) help Ekko spell names and jargon."
+                         : "The recording is uploaded once you press Stop. Auto-detect handles Chinese and English in the same sentence. Keywords (comma-separated) help Ekko spell names and jargon.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
-                .onChange(of: [appState.ekkoBaseURL, appState.ekkoLanguage.rawValue, appState.ekkoKeywords]) {
+                .onChange(of: [appState.ekkoBaseURL, appState.ekkoMode.rawValue, appState.ekkoLanguage.rawValue,
+                               appState.ekkoKeywords, String(appState.ekkoRemoveFillers)]) {
                     // The old result no longer applies to the new settings.
                     ekkoTestResult = nil
                     appState.ekkoHealthError = nil
@@ -346,19 +358,31 @@ struct SettingsView: View {
         }
     }
 
+    /// Live mode streams 1 s of silence over the WebSocket (checks the stream and every setting);
+    /// upload mode posts 1 s of silence.
     private func testEkko() {
         let baseURL = appState.ekkoBaseURL
+        let mode = appState.ekkoMode
         let language = appState.ekkoLanguage
         let keywords = appState.ekkoKeywordList
+        let removeFillers = appState.ekkoRemoveFillers
 
         ekkoTestResult = nil
         isTestingEkko = true
         Task {
             do {
-                let text = try await EkkoService.shared.testConnection(baseURL: baseURL, language: language, keywords: keywords)
-                print("[STT] Test succeeded: \(baseURL)")
-                ekkoTestResult = .success(text.isEmpty ? "Connected. Ekko accepted the test audio."
-                                                       : "Connected. Ekko returned: \(text)")
+                let message: String
+                switch mode {
+                case .stream:
+                    try await EkkoStream.testConnection(baseURL: baseURL, language: language,
+                                                        keywords: keywords, removeFillers: removeFillers)
+                    message = "Connected. Ekko's live transcription accepted the settings."
+                case .upload:
+                    let text = try await EkkoService.shared.testConnection(baseURL: baseURL, language: language, keywords: keywords)
+                    message = text.isEmpty ? "Connected. Ekko accepted the test audio." : "Connected. Ekko returned: \(text)"
+                }
+                print("[STT] Test succeeded: \(baseURL) (\(mode.rawValue))")
+                ekkoTestResult = .success(message)
                 appState.ekkoHealthError = nil
             } catch {
                 print("[STT] Test failed: \(baseURL): \(error.localizedDescription)")
