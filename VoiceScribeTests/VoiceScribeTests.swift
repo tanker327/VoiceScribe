@@ -134,24 +134,106 @@ struct AudioDownsamplingTests {
     }
 }
 
-// MARK: - LocalWhisperService request URL
+// MARK: - EkkoService requests
 
-struct LocalWhisperRequestURLTests {
+struct EkkoRequestTests {
 
-    @Test func localEndpointGetsLanguageQueryItem() throws {
-        let url = try LocalWhisperService.requestURL(endpoint: "http://192.168.10.7:8000/api/transcribe", language: "en")
-        #expect(url.absoluteString == "http://192.168.10.7:8000/api/transcribe?language=en")
+    @Test func endpointURLJoinsTheRootAndPath() throws {
+        #expect(try EkkoService.endpointURL(base: "http://100.91.237.44:8100", path: "v1/audio/transcriptions").absoluteString
+                == "http://100.91.237.44:8100/v1/audio/transcriptions")
+        #expect(try EkkoService.endpointURL(base: " http://192.168.10.7:8100// ", path: "healthz").absoluteString
+                == "http://192.168.10.7:8100/healthz")
     }
 
-    @Test func localEndpointWithoutLanguageIsUnchanged() throws {
-        let url = try LocalWhisperService.requestURL(endpoint: "http://192.168.10.7:8000/api/transcribe", language: "")
-        #expect(url.absoluteString == "http://192.168.10.7:8000/api/transcribe")
-    }
-
-    @Test func invalidEndpointThrows() {
-        #expect(throws: LocalWhisperService.STTError.self) {
-            try LocalWhisperService.requestURL(endpoint: "http://:8000", language: "en")
+    @Test(arguments: ["http://:8100", "100.91.237.44:8100", "ftp://host:8100", ""])
+    func invalidRootThrows(base: String) {
+        #expect(throws: EkkoService.EkkoError.self) {
+            try EkkoService.endpointURL(base: base, path: "healthz")
         }
+    }
+
+    /// The OpenAI field names: `file` (Whisperapy wanted `video`), the `transcribe` alias, JSON back.
+    @Test func bodyUsesOpenAIFieldsAndOneKeywordsFieldPerTerm() {
+        let body = EkkoService.multipartBody(boundary: "B", audio: Data("RIFF".utf8), filename: "a.wav",
+                                             language: .chinese, keywords: ["Brewer", "customer service"])
+        let text = String(decoding: body, as: UTF8.self)
+        #expect(text.contains("name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n"))
+        #expect(text.contains("name=\"model\"\r\n\r\ntranscribe\r\n"))
+        #expect(text.contains("name=\"response_format\"\r\n\r\njson\r\n"))
+        #expect(text.contains("name=\"language\"\r\n\r\nzh\r\n"))
+        #expect(text.contains("name=\"keywords\"\r\n\r\nBrewer\r\n"))
+        #expect(text.contains("name=\"keywords\"\r\n\r\ncustomer service\r\n"))
+        #expect(!text.contains("name=\"video\""))
+        #expect(text.hasSuffix("--B--\r\n"))
+    }
+
+    /// Ekko asks callers to leave `language` out for mixed Chinese and English.
+    @Test func autoDetectSendsNoLanguage() {
+        let body = EkkoService.multipartBody(boundary: "B", audio: Data(), filename: "a.wav", language: .auto, keywords: [])
+        let text = String(decoding: body, as: UTF8.self)
+        #expect(!text.contains("name=\"language\""))
+        #expect(!text.contains("name=\"keywords\""))
+    }
+
+    @Test func languageCodes() {
+        #expect(EkkoLanguage.auto.code == nil)
+        #expect(EkkoLanguage.chinese.code == "zh")
+        #expect(EkkoLanguage.english.code == "en")
+        #expect(EkkoLanguage.allCases.map(\.rawValue) == ["auto", "zh", "en"], "persisted identifiers")
+    }
+}
+
+// MARK: - EkkoService responses
+
+struct EkkoResponseTests {
+
+    @Test func parsesTextAndWarnings() throws {
+        let data = Data(#"{"text":" 帮我把会议记录整理一下。 ","usage":{"type":"duration","seconds":5},"warnings":["repeat retried"]}"#.utf8)
+        let result = try EkkoService.parseTranscription(data)
+        #expect(result.text == "帮我把会议记录整理一下。")
+        #expect(result.warnings == ["repeat retried"])
+    }
+
+    @Test func silenceIsEmptyText() throws {
+        let data = Data(#"{"text":"","usage":{"type":"duration","seconds":1},"warnings":[]}"#.utf8)
+        #expect(try EkkoService.parseTranscription(data).text == "")
+    }
+
+    @Test func bodyWithoutTextIsAParseError() {
+        #expect(throws: EkkoService.EkkoError.self) {
+            try EkkoService.parseTranscription(Data("<html>".utf8))
+        }
+    }
+
+    @Test func openAIErrorBodyGivesItsMessage() {
+        let body = Data(#"{"error":{"message":"model 'x' not found","type":"invalid_request_error","code":"model_not_found","param":"model"}}"#.utf8)
+        let error = EkkoService.error(statusCode: 404, body: body, retryAfter: nil)
+        #expect(error.localizedDescription == "Ekko error (404): model 'x' not found")
+    }
+
+    @Test func nonJSONErrorBodyIsShownAsIs() {
+        let error = EkkoService.error(statusCode: 502, body: Data("Bad Gateway".utf8), retryAfter: nil)
+        #expect(error.localizedDescription == "Ekko error (502): Bad Gateway")
+    }
+
+    @Test func busyAndUnavailableSayWhenToRetry() {
+        #expect(EkkoService.error(statusCode: 429, body: Data(), retryAfter: "10").localizedDescription
+                == "Ekko is busy. Try again in 10 s.")
+        #expect(EkkoService.error(statusCode: 429, body: Data(), retryAfter: nil).localizedDescription
+                == "Ekko is busy. Try again shortly.")
+        let loading = Data(#"{"error":{"message":"engine loading","code":"engine_unavailable"}}"#.utf8)
+        #expect(EkkoService.error(statusCode: 503, body: loading, retryAfter: "3").localizedDescription
+                == "Ekko's engine is not ready (engine loading). Try again in 3 s.")
+    }
+
+    /// One retry, only for 429 and 503, only when Ekko asks for a short wait.
+    @Test func retryOnlyShortBusyOrUnavailable() {
+        #expect(EkkoService.retryWait(statusCode: 429, retryAfter: "2") == 2)
+        #expect(EkkoService.retryWait(statusCode: 503, retryAfter: " 5 ") == 5)
+        #expect(EkkoService.retryWait(statusCode: 429, retryAfter: "10") == nil, "too long for dictation")
+        #expect(EkkoService.retryWait(statusCode: 429, retryAfter: nil) == nil)
+        #expect(EkkoService.retryWait(statusCode: 500, retryAfter: "1") == nil)
+        #expect(EkkoService.retryWait(statusCode: 400, retryAfter: "1") == nil)
     }
 }
 
@@ -473,12 +555,12 @@ struct TranscriptEditorTests {
     }
 }
 
-// MARK: - LocalWhisperService test audio
+// MARK: - EkkoService test audio
 
-struct LocalWhisperSilentWAVTests {
+struct EkkoSilentWAVTests {
 
     @Test func silentWAVIsAValid16kHzMonoPCMFile() throws {
-        let wav = LocalWhisperService.silentWAV(seconds: 1)
+        let wav = EkkoService.silentWAV(seconds: 1)
         #expect(wav.count == 44 + 32_000)
         #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
 
@@ -495,29 +577,49 @@ struct LocalWhisperSilentWAVTests {
     }
 }
 
-// MARK: - Local Whisper health check
+// MARK: - Ekko settings and health check
 
+/// Serialized: its tests write the same UserDefaults keys.
 @MainActor
-struct LocalWhisperHealthTests {
+@Suite(.serialized)
+struct EkkoSettingsTests {
 
-    @Test func healthURLUsesHostAndPortButNotThePath() {
+    @Test func baseURLIsTrimmedHostAndPort() {
         let state = AppState()
-        let saved = (state.localWhisperHost, state.localWhisperPort, state.localWhisperPath)
+        let saved = (state.ekkoHost, state.ekkoPort)
         defer {
-            state.localWhisperHost = saved.0
-            state.localWhisperPort = saved.1
-            state.localWhisperPath = saved.2
+            state.ekkoHost = saved.0
+            state.ekkoPort = saved.1
         }
 
-        state.localWhisperHost = " 100.91.237.44 "
-        state.localWhisperPort = "8000"
-        state.localWhisperPath = "/api/transcribe"
-        #expect(state.localWhisperHealthURL == "http://100.91.237.44:8000/health")
+        state.ekkoHost = " 100.91.237.44 "
+        state.ekkoPort = "8100 "
+        #expect(state.ekkoBaseURL == "http://100.91.237.44:8100")
+    }
+
+    @Test func ekkoSettingsSurviveARelaunch() {
+        let state = AppState()
+        let saved = (state.ekkoHost, state.ekkoPort, state.ekkoLanguage, state.ekkoKeywords)
+        defer {
+            state.ekkoHost = saved.0
+            state.ekkoPort = saved.1
+            state.ekkoLanguage = saved.2
+            state.ekkoKeywords = saved.3
+        }
+
+        state.ekkoHost = "192.168.10.7"
+        state.ekkoPort = "8101"
+        state.ekkoLanguage = .chinese
+        state.ekkoKeywords = "Brewer，homelab\nKubernetes"
+        let relaunched = AppState()
+        #expect(relaunched.ekkoBaseURL == "http://192.168.10.7:8101")
+        #expect(relaunched.ekkoLanguage == .chinese)
+        #expect(relaunched.ekkoKeywordList == ["Brewer", "homelab", "Kubernetes"])
     }
 
     @Test func blankHostFailsBeforeAnyRequest() async {
-        await #expect(throws: LocalWhisperService.STTError.self) {
-            try await LocalWhisperService.shared.checkHealth(url: "http://:8000/health")
+        await #expect(throws: EkkoService.EkkoError.self) {
+            try await EkkoService.shared.checkHealth(baseURL: "http://:8100")
         }
     }
 }
@@ -765,7 +867,7 @@ struct DeepgramSettingsTests {
 
     /// Through the static seam: setting a key on AppState would write the user's real Keychain.
     @Test func onlyDeepgramNeedsAKey() {
-        #expect(AppState.isConfigured(.localWhisper, deepgramKey: ""), "Local Whisper sends no key")
+        #expect(AppState.isConfigured(.ekko, deepgramKey: ""), "Ekko has no auth")
         #expect(AppState.isConfigured(.deepgram, deepgramKey: "dg-1"))
         #expect(!AppState.isConfigured(.deepgram, deepgramKey: ""))
 
@@ -780,21 +882,22 @@ struct DeepgramSettingsTests {
 struct STTProviderPersistenceTests {
 
     @Test func rawValuesAreStable() {
-        #expect(STTProvider.allCases.map(\.rawValue) == ["local_whisper", "deepgram"])
+        #expect(STTProvider.allCases.map(\.rawValue) == ["ekko", "deepgram"])
     }
 
-    /// GPT-4o Transcribe and OpenAI Whisper were removed: a saved choice of either, by raw value or
-    /// by the older display name, comes back as Local Whisper and is rewritten.
-    @Test(arguments: ["gpt4o_transcribe", "openai_whisper", "GPT-4o Transcribe", "OpenAI Whisper"])
-    func removedProvidersFallBackToLocalWhisper(saved: String) {
+    /// Local Whisper, GPT-4o Transcribe and OpenAI Whisper were removed: a saved choice of any of them,
+    /// by raw value or by the older display name, comes back as Ekko and is rewritten.
+    @Test(arguments: ["local_whisper", "Local Whisper", "gpt4o_transcribe", "openai_whisper", "GPT-4o Transcribe", "OpenAI Whisper"])
+    func removedProvidersFallBackToEkko(saved: String) {
         let defaults = UserDefaults.standard
         let original = defaults.string(forKey: "sttProvider")
         defer { defaults.set(original, forKey: "sttProvider") }
 
         defaults.set(saved, forKey: "sttProvider")
-        #expect(AppState().sttProvider == .localWhisper)
-        #expect(defaults.string(forKey: "sttProvider") == "local_whisper")
+        #expect(AppState().sttProvider == .ekko)
+        #expect(defaults.string(forKey: "sttProvider") == "ekko")
     }
+
 
     @Test func aSavedProviderSurvivesARelaunch() {
         let defaults = UserDefaults.standard
@@ -803,16 +906,8 @@ struct STTProviderPersistenceTests {
 
         AppState().sttProvider = .deepgram
         #expect(AppState().sttProvider == .deepgram)
-        AppState().sttProvider = .localWhisper
-        #expect(AppState().sttProvider == .localWhisper)
-    }
-
-    /// The Whisper server is reached over Tailscale, so its LAN addresses move to the Tailscale IP.
-    @Test func lanHostsMoveToTheTailscaleIP() {
-        #expect(AppState.migratedLocalWhisperHost("192.168.10.110") == "100.91.237.44", "the old default")
-        #expect(AppState.migratedLocalWhisperHost("192.168.10.7") == "100.91.237.44", "power-linux-4090 on the LAN")
-        #expect(AppState.migratedLocalWhisperHost("100.91.237.44") == "100.91.237.44")
-        #expect(AppState.migratedLocalWhisperHost("localhost") == "localhost", "a host the user chose is kept")
+        AppState().sttProvider = .ekko
+        #expect(AppState().sttProvider == .ekko)
     }
 }
 
@@ -820,19 +915,19 @@ struct STTProviderPersistenceTests {
 
 struct STTBadgeTests {
 
-    @Test func localWhisperShowsItsFailedCheck() {
-        #expect(ContentView.sttProblem(.localWhisper, hasDeepgramKey: false, localWhisperError: nil, deepgramError: "x") == nil,
-                "Deepgram's state does not affect Local Whisper")
-        #expect(ContentView.sttProblem(.localWhisper, hasDeepgramKey: true, localWhisperError: "timed out", deepgramError: nil)
-                == "Local Whisper is not reachable: timed out")
+    @Test func ekkoShowsItsFailedCheck() {
+        #expect(ContentView.sttProblem(.ekko, hasDeepgramKey: false, ekkoError: nil, deepgramError: "x") == nil,
+                "Deepgram's state does not affect Ekko")
+        #expect(ContentView.sttProblem(.ekko, hasDeepgramKey: true, ekkoError: "timed out", deepgramError: nil)
+                == "Ekko is not reachable: timed out")
     }
 
     @Test func deepgramShowsAMissingKeyBeforeAFailedCheck() {
         let noKey = "No Deepgram API key. Set it in Settings → API Keys."
-        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: false, localWhisperError: "x", deepgramError: nil) == noKey)
-        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: false, localWhisperError: nil, deepgramError: "rejected") == noKey)
-        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: true, localWhisperError: "x", deepgramError: "rejected") == "rejected")
-        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: true, localWhisperError: "x", deepgramError: nil) == nil)
+        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: false, ekkoError: "x", deepgramError: nil) == noKey)
+        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: false, ekkoError: nil, deepgramError: "rejected") == noKey)
+        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: true, ekkoError: "x", deepgramError: "rejected") == "rejected")
+        #expect(ContentView.sttProblem(.deepgram, hasDeepgramKey: true, ekkoError: "x", deepgramError: nil) == nil)
     }
 }
 
