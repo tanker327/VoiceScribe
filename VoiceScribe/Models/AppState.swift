@@ -90,6 +90,18 @@ class AppState: ObservableObject {
     @Published var ekkoKeywords: String = "" {
         didSet { UserDefaults.standard.set(ekkoKeywords, forKey: "ekkoKeywords") }
     }
+    /// Live streaming (text while you talk, the default) or one upload after Stop.
+    @Published var ekkoMode: EkkoMode = .stream {
+        didSet { UserDefaults.standard.set(ekkoMode.rawValue, forKey: "ekkoMode") }
+    }
+    /// Streaming only. On: the transcript fills in while you speak. Off: it appears only after Stop.
+    @Published var ekkoLiveTranscript: Bool = true {
+        didSet { UserDefaults.standard.set(ekkoLiveTranscript, forKey: "ekkoLiveTranscript") }
+    }
+    /// Streaming only: Ekko's `clean` option, which drops fillers (嗯, 呃, um, uh) and stutters ("今今天").
+    @Published var ekkoRemoveFillers: Bool = true {
+        didSet { UserDefaults.standard.set(ekkoRemoveFillers, forKey: "ekkoRemoveFillers") }
+    }
 
     /// Ekko's server root, `http://<host>:<port>`; `EkkoService` appends the API paths.
     var ekkoBaseURL: String {
@@ -219,6 +231,16 @@ class AppState: ObservableObject {
             _ekkoLanguage = Published(wrappedValue: val)
         }
         if let v = defaults.string(forKey: "ekkoKeywords") { _ekkoKeywords = Published(wrappedValue: v) }
+        if let raw = defaults.string(forKey: "ekkoMode"),
+           let val = EkkoMode(rawValue: raw) {
+            _ekkoMode = Published(wrappedValue: val)
+        }
+        if defaults.object(forKey: "ekkoLiveTranscript") != nil {
+            _ekkoLiveTranscript = Published(wrappedValue: defaults.bool(forKey: "ekkoLiveTranscript"))
+        }
+        if defaults.object(forKey: "ekkoRemoveFillers") != nil {
+            _ekkoRemoveFillers = Published(wrappedValue: defaults.bool(forKey: "ekkoRemoveFillers"))
+        }
         if let raw = defaults.string(forKey: "deepgramLanguageMode"),
            let val = DeepgramLanguageMode(rawValue: raw) {
             _deepgramLanguageMode = Published(wrappedValue: val)
@@ -363,8 +385,8 @@ class AppState: ObservableObject {
 
 // MARK: - STT Provider
 
-/// Ekko uploads the WAV after Stop (`EkkoService`); Deepgram streams the audio while recording
-/// (`DeepgramStream`).
+/// Ekko streams the audio while recording (`EkkoStream`, the default) or uploads the WAV after Stop
+/// (`EkkoService`, also the stream's fallback); Deepgram streams (`DeepgramStream`).
 enum STTProvider: String, CaseIterable, Identifiable, Codable {
     case ekko             = "ekko"
     case deepgram         = "deepgram"
@@ -380,8 +402,27 @@ enum STTProvider: String, CaseIterable, Identifiable, Codable {
 
     var description: String {
         switch self {
-        case .ekko:            return "Ekko, the private speech-to-text server on the home lab (no key, audio not kept)"
+        case .ekko:            return "Ekko, the private speech-to-text server on the home lab — live text while you talk, no key, audio not kept"
         case .deepgram:        return "Deepgram streaming — the text is ready the moment you stop"
+        }
+    }
+}
+
+// MARK: - Ekko Mode
+
+/// How VoiceScribe uses Ekko. Persisted raw values.
+enum EkkoMode: String, CaseIterable, Identifiable {
+    /// WebSocket `/v1/stream` while recording; the WAV is uploaded instead if the stream fails.
+    case stream = "stream"
+    /// One `POST /v1/audio/transcriptions` after Stop.
+    case upload = "upload"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .stream: return "Live (text while you talk)"
+        case .upload: return "Upload after Stop"
         }
     }
 }

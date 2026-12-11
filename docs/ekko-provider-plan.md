@@ -1,6 +1,6 @@
 # Plan: Ekko replaces Local Whisper
 
-Status: PR 1 (batch transcription) implemented 2026-12-11; unit and UI tests pass, and `EkkoService` was run against the live server. PR 2 (streaming) not started. Decision: `decisions.md` D-001.
+Status: both parts implemented 2026-12-11: PR 1 (upload, #3) and PR 2 (live streaming). Unit and UI tests pass, and `EkkoService` and `EkkoStream` were run against the live server. Decisions: `decisions.md` D-001 (Ekko replaces Local Whisper) and D-002 (every stream failure uploads instead).
 
 Source: the Ekko usage manual, Operator record `9dl6fh5dzm72`, the same as `docs/usage.md` in `loopdoop/ekko` (Ekko 1.0.0, 2026-12-11).
 
@@ -29,9 +29,24 @@ Measured from the Mac on 2026-12-11: `/healthz` 200 on both addresses; 1 s of si
 - Settings: "Ekko Server" (host, port, Test Connection) and "Recognition" (language, keywords).
 - Tests: Ekko request body, URL joining, response and error parsing, retry rule, settings persistence, migration; the UI test clicks the Ekko badge (a free `/healthz` GET).
 
-## PR 2: streaming (next)
+Probed on 2026-12-11 for PR 2 (one session at a time, from the Mac):
 
-- `EkkoStream`, built like `DeepgramStream`: open the socket while the mic starts, buffer chunks until open, send `start` (`sample_rate`, `language`, `keywords`, `clean`), stream the recorder's PCM16 chunks (about 85–93 ms each), send `stop` after Stop, resolve on close 1000 with a 5 s cap, then promote the last partial.
-- Messages map onto `TranscriptAccumulator`: `partial` replaces the interim, `final` is appended (sentences joined into one paragraph). Move the accumulator to its own file.
-- Errors: `bad_request` and `model_not_found` abort the recording; anything else (`busy`, a dropped socket, `engine_*`) falls back to uploading the WAV through `EkkoService`. The fallback text has no filler removal.
-- Settings: mode (streaming, the default, or batch), live transcript (default on), remove fillers (default on). Test Connection streams 1 s of silence in streaming mode.
+| Sent | Ekko 1.0.0 answered |
+|---|---|
+| `start`, 1 s of silence in 100 ms frames, `stop` | no message; close 1000 about 10 ms after `stop` |
+| `start`, `stop` with no audio | no message; close 1000 |
+| audio before `start` | `{"type":"error","code":"bad_request",…}`, then close 1008 |
+| `start` with `sample_rate` 44100 | `bad_request` ("sample_rate 只支持 16000"), then close 1008 |
+| one 250 ms frame; ten 100 ms frames at once | accepted |
+| a 5 s clip sent as one burst, then `stop` | one `final` 0.25 s after `stop`, then close 1000 |
+
+`EkkoStream` against the server from a test harness (2730-byte chunks in real time, as a 48 kHz tap gives): 17 live updates, the clean close 138 ms after Stop; Test Connection passed; with the socket pointed at a closed port the recording was uploaded and gave the full text. The stream did not honor `VoiceScribe` as a keyword ("Voice Scribe"), while the upload did; that is on Ekko's side.
+
+## PR 2: live streaming (done)
+
+- `EkkoStream` (`Services/EkkoStream.swift`), built like `DeepgramStream` but without its Deepgram habits: the socket opens while the mic starts and chunks wait until it opens; `start` (`sample_rate`, `clean`, `language` unless auto, `keywords` when set) is always the first frame, then the buffered audio, then `stop` if Stop came first. Audio is sliced into frames of at most 100 ms (a 4096-frame tap buffer is 85–93 ms at 44.1–48 kHz, but can be up to 256 ms if the input runs at 16 kHz, as on some Bluetooth headsets; not measured). No KeepAlive. Audio after `stop` is dropped.
+- `EkkoTranscript` maps `partial`/`final` per `utt` onto `TranscriptAccumulator` (moved to its own file): a partial replaces the sentence, a final commits it, sentences join into one paragraph, messages for a finished sentence are ignored.
+- Streamed text counts only after `stop` and a clean close (1000). Anything else (error frame, refused handshake, drop, early close, no close within 5 s) uploads the WAV through `EkkoService`; the close that follows an error frame is ignored, and the finish wait resumes exactly once. The plan said `bad_request` and `model_not_found` would abort the recording; they upload too (D-002), because the upload needs neither the `start` message nor the `stream` alias. Deepgram's "1.5 s idle, promote the interim" rule was not copied: a half-recognized partial is worse than the upload.
+- `LiveTranscriptionStream` protocol: `ContentView` holds Deepgram's or Ekko's stream in one `liveStream`; `liveStreamInterrupted` stops the live text when Ekko's stream fails mid-recording, and Stop then shows "Transcribing…" while the WAV uploads; a failure after Stop does the same through `onUploadStarted`.
+- Settings: transcription mode (live, the default, or upload after Stop); in live mode, live transcript (default on) and remove filler words and stutters (Ekko's `clean`, default on). Test Connection streams 1 s of silence in live mode. The launch check and the badge stay on `/healthz`: a stream is never opened automatically (Ekko has 4 live slots).
+- Tests: `VoiceScribeTests/EkkoStreamTests.swift` drives `EkkoStream` through a fake socket and an upload spy (the tests run in the sandboxed app, which cannot listen for connections): frame order, framing, joining, every failure path uploading once, timeouts, cancel; plus the URL, `start` JSON, message parsing, `EkkoTranscript` and error texts. `testConnection` (clean close passes; an error frame, a refused handshake or no answer throws) and the upload signal after Stop; `ContentView`'s `liveStreamKind`, `showsLiveText` and `stopStatus` seams. Settings persistence in `EkkoSettingsTests`; a UI test checks the live-mode toggles appear only in live mode. Unit target: 125 distinct tests (162 results with parameterized cases), 0 failures in 3 consecutive runs; UI target 12/12.

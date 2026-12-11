@@ -9,7 +9,7 @@ Record your voice, transcribe with best-in-class STT, refine with AI, copy to cl
 ## Features
 
 - **Two STT backends** — configurable in Settings:
-  - **Ekko** — the private speech-to-text server on the home lab (default; no key, audio not kept)
+  - **Ekko** — the private speech-to-text server on the home lab (default; text appears as you talk; no key, audio not kept)
   - **Deepgram Nova-3** — streams while you record, so the text is ready right after Stop; mixed Chinese + English, keyterms, optional live transcript
 - **Four AI providers** — Claude (Anthropic), OpenAI, xAI (Grok), or any OpenAI-compatible endpoint (a self-hosted vLLM, llama.cpp, Ollama, LiteLLM or AI hub server) for post-processing
 - **Built-in text editor** — double-click to edit raw or refined text, Esc to finish, with word/character count
@@ -51,6 +51,9 @@ VoiceScribe/
 ├── Services/
 │   ├── AudioRecorderService.swift    # AVAudioEngine → 16kHz WAV recording
 │   ├── EkkoService.swift             # Multipart upload to the Ekko server
+│   ├── EkkoStream.swift              # Ekko live dictation over a WebSocket
+│   ├── LiveTranscriptionStream.swift # What ContentView needs from a streaming provider
+│   ├── TranscriptAccumulator.swift   # Live transcript: finals appended, interim replaced
 │   ├── DeepgramStream.swift          # Deepgram Nova-3 live WebSocket + pre-recorded fallback
 │   ├── AIService.swift               # Claude, OpenAI, xAI & OpenAI-compatible endpoints
 │   └── KeychainHelper.swift          # Secure API key storage via macOS Keychain
@@ -66,7 +69,7 @@ VoiceScribe/
 
 ```
 Record → AudioRecorderService (AVAudioEngine → 16kHz mono PCM WAV)
-  → EkkoService.transcribe() (multipart POST to Ekko)
+  → EkkoStream (live, Ekko's /v1/stream) or EkkoService.transcribe() (upload after Stop)
     or DeepgramStream (audio streamed over a WebSocket while recording; final text right after Stop)
   → AppState.transcribedText
   → AIService.refine() (Claude, OpenAI, xAI, or an OpenAI-compatible endpoint)
@@ -77,7 +80,9 @@ Record → AudioRecorderService (AVAudioEngine → 16kHz mono PCM WAV)
 
 ### Ekko
 - Ekko is the home lab's speech-to-text service (on power-linux-4090). It speaks OpenAI's `POST /v1/audio/transcriptions`, has no auth, and keeps neither audio nor text
-- In **Settings > Transcription**: select "Ekko", check the host and port (default `100.91.237.44:8100` over Tailscale; `192.168.10.7:8100` on the home LAN), pick the language (auto-detect handles Chinese and English mixed), add keywords for names and jargon, and press **Test Connection**
+- In **Settings > Transcription**: select "Ekko", check the host and port (default `100.91.237.44:8100` over Tailscale; `192.168.10.7:8100` on the home LAN), pick the transcription mode, the language (auto-detect handles Chinese and English mixed), add keywords for names and jargon, and press **Test Connection**
+- **Live** mode (the default) streams while you speak: the words appear as you talk, the ones still being recognized dimmed, and Ekko applies your personal vocabulary and can remove filler words ("um", "嗯") and stutters. If the live connection fails (for example all of Ekko's 4 live sessions are in use), the recording keeps going and is uploaded after Stop instead, so nothing is lost
+- **Upload after Stop** sends the whole recording once you stop
 - Local Whisper (Whisperapy) was replaced by Ekko; an install that had it selected switches to Ekko on launch
 - At launch the app checks `http://<host>:<port>/healthz`; a red badge means Ekko is down, unreachable or still loading. Click the badge to check again
 
@@ -144,7 +149,7 @@ Record → AudioRecorderService (AVAudioEngine → 16kHz mono PCM WAV)
 
 ## Audio Format
 
-Records 16kHz, 16-bit mono PCM WAV, the format Ekko and Deepgram expect. With Deepgram the same audio is also streamed live as raw 16-bit PCM (`linear16`); the WAV is kept as the upload fallback.
+Records 16kHz, 16-bit mono PCM WAV, the format Ekko and Deepgram expect. With a live provider (Ekko in live mode, or Deepgram) the same audio is also streamed as raw 16-bit PCM while you speak (to Ekko in frames of at most 100 ms); the WAV is kept as the upload fallback.
 
 ## License
 

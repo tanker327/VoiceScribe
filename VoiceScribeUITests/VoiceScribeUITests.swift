@@ -143,6 +143,32 @@ final class VoiceScribeUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
     }
 
+    /// Ekko's live mode shows its two toggles; upload mode hides them. The mode is chosen with a launch
+    /// argument (argument-domain defaults are never written back). Test Connection is not pressed: in
+    /// live mode it would take one of Ekko's 4 stream slots.
+    @MainActor
+    func testEkkoLiveModeShowsItsOwnSettings() throws {
+        let liveToggle = "Show live transcript while recording"
+        let fillerToggle = "Remove filler words and stutters"
+        for (mode, showsToggles) in [("stream", true), ("upload", false)] {
+            app.terminate()
+            app.launchArguments = ["-sttProvider", "ekko", "-ekkoMode", mode]
+            app.launch()
+            XCTAssertTrue(app.buttons["Ekko"].waitForExistence(timeout: 10), "status bar badge")
+
+            app.typeKey(",", modifierFlags: .command)
+            let transcriptionTab = app.toolbars.buttons["Transcription"]
+            XCTAssertTrue(transcriptionTab.waitForExistence(timeout: 5))
+            transcriptionTab.click()
+
+            XCTAssertTrue(app.staticTexts["Ekko Server"].waitForExistence(timeout: 3), mode)
+            XCTAssertTrue(app.buttons["Test Connection"].exists, mode)
+            XCTAssertEqual(app.staticTexts[liveToggle].exists, showsToggles, mode)
+            XCTAssertEqual(app.staticTexts[fillerToggle].exists, showsToggles, mode)
+            app.typeKey("w", modifierFlags: .command)
+        }
+    }
+
     /// Clicking the Ekko badge re-runs the /healthz GET the app already sends at launch (no key, no
     /// audio). The server may be up or down, so either outcome passes; the status text must report one.
     @MainActor
