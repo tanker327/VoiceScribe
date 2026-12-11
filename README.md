@@ -9,7 +9,7 @@ Record your voice, transcribe with best-in-class STT, refine with AI, copy to cl
 ## Features
 
 - **Two STT backends** — configurable in Settings:
-  - **Local Whisper** — a self-hosted, private Whisperapy server (default)
+  - **Ekko** — the private speech-to-text server on the home lab (default; no key, audio not kept)
   - **Deepgram Nova-3** — streams while you record, so the text is ready right after Stop; mixed Chinese + English, keyterms, optional live transcript
 - **Four AI providers** — Claude (Anthropic), OpenAI, xAI (Grok), or any OpenAI-compatible endpoint (a self-hosted vLLM, llama.cpp, Ollama, LiteLLM or AI hub server) for post-processing
 - **Built-in text editor** — double-click to edit raw or refined text, Esc to finish, with word/character count
@@ -25,12 +25,12 @@ Record your voice, transcribe with best-in-class STT, refine with AI, copy to cl
 ## Requirements
 
 - macOS 14.0 (Sonoma) or later
-- Xcode 15+
-- For transcription, a local Whisper server or a Deepgram API key; for refinement, a Claude, OpenAI or xAI key, or an OpenAI-compatible endpoint (a local Whisper server plus a self-hosted endpoint is a fully self-hosted setup)
+- Xcode 26+
+- For transcription, access to the Ekko server (home LAN or Tailscale) or a Deepgram API key; for refinement, a Claude, OpenAI or xAI key, or an OpenAI-compatible endpoint (Ekko plus a self-hosted endpoint is a fully self-hosted setup)
 
 ## Build & Run
 
-Open `VoiceScribe.xcodeproj` in Xcode 15+ and press **Cmd+R**.
+Open `VoiceScribe.xcodeproj` in Xcode 26+ and press **Cmd+R**.
 
 ```bash
 # Build from terminal
@@ -50,7 +50,7 @@ VoiceScribe/
 │   └── AppState.swift                # State, enums (STTProvider, DeepgramLanguageMode, AIProvider, RefinementMode)
 ├── Services/
 │   ├── AudioRecorderService.swift    # AVAudioEngine → 16kHz WAV recording
-│   ├── LocalWhisperService.swift     # Multipart upload to the local Whisper server
+│   ├── EkkoService.swift             # Multipart upload to the Ekko server
 │   ├── DeepgramStream.swift          # Deepgram Nova-3 live WebSocket + pre-recorded fallback
 │   ├── AIService.swift               # Claude, OpenAI, xAI & OpenAI-compatible endpoints
 │   └── KeychainHelper.swift          # Secure API key storage via macOS Keychain
@@ -66,7 +66,7 @@ VoiceScribe/
 
 ```
 Record → AudioRecorderService (AVAudioEngine → 16kHz mono PCM WAV)
-  → LocalWhisperService.transcribe() (multipart POST to local Whisper)
+  → EkkoService.transcribe() (multipart POST to Ekko)
     or DeepgramStream (audio streamed over a WebSocket while recording; final text right after Stop)
   → AppState.transcribedText
   → AIService.refine() (Claude, OpenAI, xAI, or an OpenAI-compatible endpoint)
@@ -75,11 +75,11 @@ Record → AudioRecorderService (AVAudioEngine → 16kHz mono PCM WAV)
 
 ## STT Provider Setup
 
-### Local Whisper
-- Expects a **Whisperapy** server: the audio is uploaded as the multipart field `video`, the language as a `language` query parameter, and the reply is `{"text": ...}` or plain text
-- Servers that expect the OpenAI-style field `file` (whisper.cpp server, faster-whisper-server, LocalAI) are not supported
-- In **Settings > Transcription**: select "Local Whisper", set the host, port, path and model (the defaults point at the Whisperapy server over Tailscale, `http://100.91.237.44:8000/api/transcribe`), and press **Test Connection**
-- At launch the app checks `http://<host>:<port>/health`; installs still on one of the server's LAN addresses (`192.168.10.110`, `192.168.10.7`) are moved to the Tailscale IP
+### Ekko
+- Ekko is the home lab's speech-to-text service (on power-linux-4090). It speaks OpenAI's `POST /v1/audio/transcriptions`, has no auth, and keeps neither audio nor text
+- In **Settings > Transcription**: select "Ekko", check the host and port (default `100.91.237.44:8100` over Tailscale; `192.168.10.7:8100` on the home LAN), pick the language (auto-detect handles Chinese and English mixed), add keywords for names and jargon, and press **Test Connection**
+- Local Whisper (Whisperapy) was replaced by Ekko; an install that had it selected switches to Ekko on launch
+- At launch the app checks `http://<host>:<port>/healthz`; a red badge means Ekko is down, unreachable or still loading. Click the badge to check again
 
 ### Deepgram Nova-3
 - Get an API key from the [Deepgram Console](https://console.deepgram.com/)
@@ -144,7 +144,7 @@ Record → AudioRecorderService (AVAudioEngine → 16kHz mono PCM WAV)
 
 ## Audio Format
 
-Records 16kHz, 16-bit mono PCM WAV — optimal for Whisper. With Deepgram the same audio is also streamed live as raw 16-bit PCM (`linear16`); the WAV is kept as the upload fallback.
+Records 16kHz, 16-bit mono PCM WAV, the format Ekko and Deepgram expect. With Deepgram the same audio is also streamed live as raw 16-bit PCM (`linear16`); the WAV is kept as the upload fallback.
 
 ## License
 

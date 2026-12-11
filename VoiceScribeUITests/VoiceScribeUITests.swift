@@ -138,24 +138,24 @@ final class VoiceScribeUITests: XCTestCase {
         XCTAssertTrue(app.textFields["Keyterms"].exists || app.staticTexts["Keyterms"].exists)
         XCTAssertTrue(app.buttons["Test Connection"].exists)
         XCTAssertTrue(app.staticTexts["Deepgram streaming — the text is ready the moment you stop"].exists)
-        XCTAssertFalse(app.staticTexts["ISO 639-1 code: en, zh, ja, etc."].exists,
-                       "Deepgram's language picker replaces the shared Language field")
+        XCTAssertFalse(app.textFields["Port"].exists || app.staticTexts["Ekko Server"].exists,
+                       "Deepgram's settings replace Ekko's server section")
         app.typeKey("w", modifierFlags: .command)
     }
 
-    /// Clicking the Local Whisper badge re-runs the /health GET the app already sends at launch (no key,
-    /// no audio). The server may be up or down, so either outcome passes; the status text must report one.
+    /// Clicking the Ekko badge re-runs the /healthz GET the app already sends at launch (no key, no
+    /// audio). The server may be up or down, so either outcome passes; the status text must report one.
     @MainActor
-    func testClickingTheLocalWhisperBadgeChecksTheServer() throws {
+    func testClickingTheEkkoBadgeChecksTheServer() throws {
         app.terminate()
-        app.launchArguments = ["-sttProvider", "local_whisper"]
+        app.launchArguments = ["-sttProvider", "ekko"]
         app.launch()
-        let badge = app.buttons["Local Whisper"]
+        let badge = app.buttons["Ekko"]
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
 
         badge.click()
-        let passed = app.staticTexts["Local Whisper connected ✓"]
-        let failed = app.staticTexts["Local Whisper check failed"]
+        let passed = app.staticTexts["Ekko connected ✓"]
+        let failed = app.staticTexts["Ekko check failed"]
         let reported = NSPredicate { _, _ in passed.exists || failed.exists }
         wait(for: [XCTNSPredicateExpectation(predicate: reported, object: nil)], timeout: 10)
     }

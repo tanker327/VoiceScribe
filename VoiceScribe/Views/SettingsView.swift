@@ -7,8 +7,8 @@ struct SettingsView: View {
     @State private var isLoadingModels = false
     @State private var modelLoadCooldown = false
     @State private var modelCache: [AIProvider: [String]] = [:]
-    @State private var isTestingLocalWhisper = false
-    @State private var localWhisperTestResult: Result<String, Error>?
+    @State private var isTestingEkko = false
+    @State private var ekkoTestResult: Result<String, Error>?
     @State private var isTestingDeepgram = false
     @State private var deepgramTestResult: Result<String, Error>?
 
@@ -88,31 +88,36 @@ struct SettingsView: View {
             }
 
             switch appState.sttProvider {
-            case .localWhisper:
-                Section("Local Whisper Endpoint") {
-                    TextField("Host", text: $appState.localWhisperHost, prompt: Text("100.91.237.44"))
-                    TextField("Port", text: $appState.localWhisperPort, prompt: Text("8000"))
-                    TextField("Path", text: $appState.localWhisperPath, prompt: Text("/api/transcribe"))
-                    TextField("Model", text: $appState.localWhisperModel, prompt: Text("whisper-large-v3"))
+            case .ekko:
+                Section("Ekko Server") {
+                    TextField("Host", text: $appState.ekkoHost, prompt: Text("100.91.237.44"))
+                    TextField("Port", text: $appState.ekkoPort, prompt: Text("8100"))
 
-                    Text("For a Whisperapy server: the audio is uploaded as the form field \"video\", the language as a query parameter. Servers that expect \"file\" (whisper.cpp, faster-whisper-server, LocalAI) won't work.")
+                    Text("Tailscale address by default; at home the LAN address 192.168.10.7 works too.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
-                    connectionTestRow(isTesting: isTestingLocalWhisper, result: localWhisperTestResult,
-                                      action: testLocalWhisper)
+                    connectionTestRow(isTesting: isTestingEkko, result: ekkoTestResult, action: testEkko)
                 }
-                .onChange(of: appState.localWhisperEndpoint) {
+
+                Section("Recognition") {
+                    Picker("Language", selection: $appState.ekkoLanguage) {
+                        ForEach(EkkoLanguage.allCases) { language in
+                            Text(language.displayName).tag(language)
+                        }
+                    }
+                    TextField("Keywords", text: $appState.ekkoKeywords,
+                              prompt: Text("Brewer, homelab, Kubernetes"), axis: .vertical)
+                        .lineLimit(1...4)
+
+                    Text("Auto-detect handles Chinese and English in the same sentence. Keywords (comma-separated) help Ekko spell names and jargon.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .onChange(of: [appState.ekkoBaseURL, appState.ekkoLanguage.rawValue, appState.ekkoKeywords]) {
                     // The old result no longer applies to the new settings.
-                    localWhisperTestResult = nil
-                    appState.localWhisperHealthError = nil
-                }
-
-                Section("Language") {
-                    TextField("Language", text: $appState.sttLanguage, prompt: Text("en"))
-                    Text("ISO 639-1 code: en, zh, ja, etc.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    ekkoTestResult = nil
+                    appState.ekkoHealthError = nil
                 }
 
             case .deepgram:
@@ -341,26 +346,26 @@ struct SettingsView: View {
         }
     }
 
-    private func testLocalWhisper() {
-        let endpoint = appState.localWhisperEndpoint
-        let model = appState.localWhisperModel
-        let language = appState.sttLanguage
+    private func testEkko() {
+        let baseURL = appState.ekkoBaseURL
+        let language = appState.ekkoLanguage
+        let keywords = appState.ekkoKeywordList
 
-        localWhisperTestResult = nil
-        isTestingLocalWhisper = true
+        ekkoTestResult = nil
+        isTestingEkko = true
         Task {
             do {
-                let text = try await LocalWhisperService.shared.testLocalEndpoint(endpoint: endpoint, model: model, language: language)
-                print("[STT] Test succeeded: \(endpoint)")
-                localWhisperTestResult = .success(text.isEmpty ? "Connected. The server accepted the test audio."
-                                                      : "Connected. Server returned: \(text)")
-                appState.localWhisperHealthError = nil
+                let text = try await EkkoService.shared.testConnection(baseURL: baseURL, language: language, keywords: keywords)
+                print("[STT] Test succeeded: \(baseURL)")
+                ekkoTestResult = .success(text.isEmpty ? "Connected. Ekko accepted the test audio."
+                                                       : "Connected. Ekko returned: \(text)")
+                appState.ekkoHealthError = nil
             } catch {
-                print("[STT] Test failed: \(endpoint): \(error.localizedDescription)")
-                localWhisperTestResult = .failure(error)
-                appState.localWhisperHealthError = error.localizedDescription
+                print("[STT] Test failed: \(baseURL): \(error.localizedDescription)")
+                ekkoTestResult = .failure(error)
+                appState.ekkoHealthError = error.localizedDescription
             }
-            isTestingLocalWhisper = false
+            isTestingEkko = false
         }
     }
 

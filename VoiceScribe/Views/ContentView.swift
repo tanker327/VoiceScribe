@@ -46,7 +46,7 @@ struct ContentView: View {
             installSpaceKeyMonitor()
             installMouseMonitor()
             applyAppearance()
-            checkLocalWhisperHealth()
+            checkEkkoHealth()
             // Resign first responder so the editor doesn't auto-focus on launch
             DispatchQueue.main.async {
                 NSApp.keyWindow?.makeFirstResponder(nil)
@@ -155,30 +155,30 @@ struct ContentView: View {
     /// Why the selected STT provider cannot work right now, shown as the badge's tooltip; nil when it can.
     private var sttProblem: String? {
         Self.sttProblem(appState.sttProvider, hasDeepgramKey: appState.isConfigured(.deepgram),
-                        localWhisperError: appState.localWhisperHealthError,
+                        ekkoError: appState.ekkoHealthError,
                         deepgramError: appState.deepgramConnectionError)
     }
 
     /// A missing key outranks a failed check, because adding the key is the fix. Internal (not
     /// private) for the unit tests.
     nonisolated static func sttProblem(_ provider: STTProvider, hasDeepgramKey: Bool,
-                                       localWhisperError: String?, deepgramError: String?) -> String? {
+                                       ekkoError: String?, deepgramError: String?) -> String? {
         switch provider {
-        case .localWhisper:
-            return localWhisperError.map { "Local Whisper is not reachable: \($0)" }
+        case .ekko:
+            return ekkoError.map { "Ekko is not reachable: \($0)" }
         case .deepgram:
             return hasDeepgramKey ? deepgramError : "No Deepgram API key. Set it in Settings → API Keys."
         }
     }
 
-    /// Runs once at launch so a down or misconfigured local Whisper server shows on the badge
-    /// before the user records anything. Deepgram is not checked: that would use its quota.
-    private func checkLocalWhisperHealth() {
-        guard appState.sttProvider == .localWhisper else { return }
-        Task { _ = await runConnectionCheck(.localWhisper) }
+    /// Runs once at launch so a down or misconfigured Ekko server shows on the badge before the user
+    /// records anything. Deepgram is not checked: that would use its quota.
+    private func checkEkkoHealth() {
+        guard appState.sttProvider == .ekko else { return }
+        Task { _ = await runConnectionCheck(.ekko) }
     }
 
-    /// A click on the STT badge tests the selected provider again: Local Whisper's /health, or 1 s
+    /// A click on the STT badge tests the selected provider again: Ekko's /healthz, or 1 s
     /// of silence streamed to Deepgram. Ignored while recording, transcribing or refining, so their
     /// status text stays.
     private func checkSTTConnection() {
@@ -202,8 +202,8 @@ struct ContentView: View {
         var failure: String?
         do {
             switch provider {
-            case .localWhisper:
-                try await LocalWhisperService.shared.checkHealth(url: appState.localWhisperHealthURL)
+            case .ekko:
+                try await EkkoService.shared.checkHealth(baseURL: appState.ekkoBaseURL)
             case .deepgram:
                 try await DeepgramStream.testConnection(apiKey: appState.deepgramAPIKey,
                                                         languageMode: appState.deepgramLanguageMode,
@@ -215,7 +215,7 @@ struct ContentView: View {
             failure = error.localizedDescription
         }
         switch provider {
-        case .localWhisper: appState.localWhisperHealthError = failure
+        case .ekko:         appState.ekkoHealthError = failure
         case .deepgram:     appState.deepgramConnectionError = failure
         }
         return failure == nil
@@ -719,11 +719,11 @@ struct ContentView: View {
                     // The WAV recorded alongside the stream is the fallback if the stream failed.
                     text = try await stream.finish(fallbackFile: audioURL)
                 } else {
-                    text = try await LocalWhisperService.shared.transcribe(
+                    text = try await EkkoService.shared.transcribe(
                         fileURL: audioURL,
-                        endpoint: appState.localWhisperEndpoint,
-                        model: appState.localWhisperModel,
-                        language: appState.sttLanguage
+                        baseURL: appState.ekkoBaseURL,
+                        language: appState.ekkoLanguage,
+                        keywords: appState.ekkoKeywordList
                     )
                 }
                 guard !Task.isCancelled else { return }

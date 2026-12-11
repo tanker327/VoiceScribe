@@ -67,40 +67,37 @@ class AppState: ObservableObject {
     }
 
     // --- STT Settings ---
-    @Published var sttProvider: STTProvider = .localWhisper {
+    @Published var sttProvider: STTProvider = .ekko {
         didSet { UserDefaults.standard.set(sttProvider.rawValue, forKey: "sttProvider") }
     }
-    @Published var localWhisperHost: String = "100.91.237.44" {
-        didSet { UserDefaults.standard.set(localWhisperHost, forKey: "localWhisperHost") }
+
+    // --- Ekko (used when sttProvider == .ekko) ---
+    /// Ekko on power-linux-4090, over Tailscale by default (the LAN address 192.168.10.7 works at home).
+    @Published var ekkoHost: String = "100.91.237.44" {
+        didSet { UserDefaults.standard.set(ekkoHost, forKey: "ekkoHost") }
     }
-    @Published var localWhisperPort: String = "8000" {
-        didSet { UserDefaults.standard.set(localWhisperPort, forKey: "localWhisperPort") }
+    @Published var ekkoPort: String = "8100" {
+        didSet { UserDefaults.standard.set(ekkoPort, forKey: "ekkoPort") }
     }
-    @Published var localWhisperPath: String = "/api/transcribe" {
-        didSet { UserDefaults.standard.set(localWhisperPath, forKey: "localWhisperPath") }
+    /// Auto-detect by default: Ekko asks callers not to set a language for mixed Chinese and English.
+    @Published var ekkoLanguage: EkkoLanguage = .auto {
+        didSet { UserDefaults.standard.set(ekkoLanguage.rawValue, forKey: "ekkoLanguage") }
+    }
+    /// Names and jargon for this user's recordings, separated by commas or new lines. Sent with each
+    /// request; Ekko's shared personal vocabulary on the server is never changed from here.
+    @Published var ekkoKeywords: String = "" {
+        didSet { UserDefaults.standard.set(ekkoKeywords, forKey: "ekkoKeywords") }
     }
 
-    /// Full URL for the local Whisper endpoint, constructed from host, port, and path
-    var localWhisperEndpoint: String {
-        let host = localWhisperHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        let port = localWhisperPort.trimmingCharacters(in: .whitespacesAndNewlines)
-        let path = localWhisperPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "http://\(host):\(port)\(path)"
+    /// Ekko's server root, `http://<host>:<port>`; `EkkoService` appends the API paths.
+    var ekkoBaseURL: String {
+        let host = ekkoHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port = ekkoPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "http://\(host):\(port)"
     }
 
-    /// Health-check URL of the local Whisper server (same host and port, fixed `/health` path)
-    var localWhisperHealthURL: String {
-        let host = localWhisperHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        let port = localWhisperPort.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "http://\(host):\(port)/health"
-    }
-
-    @Published var localWhisperModel: String = "whisper-large-v3" {
-        didSet { UserDefaults.standard.set(localWhisperModel, forKey: "localWhisperModel") }
-    }
-    @Published var sttLanguage: String = "en" {
-        didSet { UserDefaults.standard.set(sttLanguage, forKey: "sttLanguage") }
-    }
+    /// The keywords field as Ekko receives it, split like Deepgram's keyterms.
+    var ekkoKeywordList: [String] { Self.termList(ekkoKeywords) }
 
     // --- Deepgram (used when sttProvider == .deepgram) ---
     /// Deepgram's own language setting: `multi` and the language hints mean nothing to the other providers.
@@ -116,10 +113,13 @@ class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(deepgramLiveTranscript, forKey: "deepgramLiveTranscript") }
     }
 
-    /// The keyterms field as Deepgram receives it: split on commas (ASCII or full-width) and new
-    /// lines, trimmed, empties dropped. Spaces stay: "customer service" is one phrase.
-    var deepgramKeytermList: [String] {
-        deepgramKeyterms
+    /// The keyterms field as Deepgram receives it.
+    var deepgramKeytermList: [String] { Self.termList(deepgramKeyterms) }
+
+    /// A terms field split on commas (ASCII or full-width) and new lines, trimmed, empties dropped.
+    /// Spaces stay: "customer service" is one phrase.
+    nonisolated static func termList(_ field: String) -> [String] {
+        field
             .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ",，")))
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -169,9 +169,9 @@ class AppState: ObservableObject {
     @Published var isRefining = false
     @Published var isTranscribing = false
     @Published var statusMessage = "Ready"
-    /// Set when the launch health check, a click on the STT badge or Settings' Test Connection
+    /// Set when Ekko's launch health check, a click on the STT badge or Settings' Test Connection
     /// fails; nil otherwise.
-    @Published var localWhisperHealthError: String?
+    @Published var ekkoHealthError: String?
     /// Set when a click on the STT badge or Settings' Test Connection fails for Deepgram. Deepgram is
     /// not checked at launch: each check sends 1 s of audio, which uses a little of the quota.
     @Published var deepgramConnectionError: String?
@@ -210,18 +210,13 @@ class AppState: ObservableObject {
            let val = STTProvider(rawValue: raw) {
             _sttProvider = Published(wrappedValue: val)
         }
-        if let v = defaults.string(forKey: "localWhisperHost") {
-            let host = Self.migratedLocalWhisperHost(v)
-            if host != v {
-                defaults.set(host, forKey: "localWhisperHost")
-                print("[Migration] localWhisperHost: \(v) -> \(host)")
-            }
-            _localWhisperHost = Published(wrappedValue: host)
+        if let v = defaults.string(forKey: "ekkoHost") { _ekkoHost = Published(wrappedValue: v) }
+        if let v = defaults.string(forKey: "ekkoPort") { _ekkoPort = Published(wrappedValue: v) }
+        if let raw = defaults.string(forKey: "ekkoLanguage"),
+           let val = EkkoLanguage(rawValue: raw) {
+            _ekkoLanguage = Published(wrappedValue: val)
         }
-        if let v = defaults.string(forKey: "localWhisperPort") { _localWhisperPort = Published(wrappedValue: v) }
-        if let v = defaults.string(forKey: "localWhisperPath") { _localWhisperPath = Published(wrappedValue: v) }
-        if let v = defaults.string(forKey: "localWhisperModel") { _localWhisperModel = Published(wrappedValue: v) }
-        if let v = defaults.string(forKey: "sttLanguage") { _sttLanguage = Published(wrappedValue: v) }
+        if let v = defaults.string(forKey: "ekkoKeywords") { _ekkoKeywords = Published(wrappedValue: v) }
         if let raw = defaults.string(forKey: "deepgramLanguageMode"),
            let val = DeepgramLanguageMode(rawValue: raw) {
             _deepgramLanguageMode = Published(wrappedValue: val)
@@ -262,26 +257,31 @@ class AppState: ObservableObject {
         }
     }
 
-    /// The Whisper server is reached over Tailscale: installs still on one of its LAN addresses (the
-    /// old default, or power-linux-4090's) move to its Tailscale IP. Any other host is the user's own
-    /// choice and is kept. Internal (not private) for the unit tests.
-    nonisolated static func migratedLocalWhisperHost(_ host: String) -> String {
-        ["192.168.10.110", "192.168.10.7"].contains(host) ? "100.91.237.44" : host
-    }
+    /// Settings of the removed Local Whisper (Whisperapy) provider. Ekko has its own keys, so none of
+    /// them (port 8000, `/api/transcribe`, `whisper-large-v3`, language `en`) can leak into its requests.
+    nonisolated static let removedLocalWhisperKeys = [
+        "localWhisperHost", "localWhisperPort", "localWhisperPath", "localWhisperModel", "sttLanguage"
+    ]
 
-    /// Migrate old display-string enum raw values to stable identifiers
+    /// Migrate old display-string enum raw values to stable identifiers, and removed providers to their replacement
     private static func migrateEnumValues(_ defaults: UserDefaults) {
         let sttMap = [
-            "Local Whisper": STTProvider.localWhisper.rawValue,
+            // Ekko replaced Local Whisper (Whisperapy) on 2026-12-11.
+            "local_whisper": STTProvider.ekko.rawValue,
+            "Local Whisper": STTProvider.ekko.rawValue,
             // The OpenAI providers were removed; whoever had one selected gets the default.
-            "OpenAI Whisper": STTProvider.localWhisper.rawValue,
-            "GPT-4o Transcribe": STTProvider.localWhisper.rawValue,
-            "openai_whisper": STTProvider.localWhisper.rawValue,
-            "gpt4o_transcribe": STTProvider.localWhisper.rawValue
+            "OpenAI Whisper": STTProvider.ekko.rawValue,
+            "GPT-4o Transcribe": STTProvider.ekko.rawValue,
+            "openai_whisper": STTProvider.ekko.rawValue,
+            "gpt4o_transcribe": STTProvider.ekko.rawValue
         ]
         if let old = defaults.string(forKey: "sttProvider"), let new = sttMap[old] {
             defaults.set(new, forKey: "sttProvider")
             print("[Migration] sttProvider: \(old) -> \(new)")
+        }
+        for key in removedLocalWhisperKeys where defaults.object(forKey: key) != nil {
+            defaults.removeObject(forKey: key)
+            print("[Migration] removed the Local Whisper setting \(key)")
         }
 
         let aiMap = [
@@ -344,7 +344,7 @@ class AppState: ObservableObject {
         }
     }
 
-    /// Whether the STT provider has the key it needs. Local Whisper sends no auth.
+    /// Whether the STT provider has the key it needs. Ekko has no auth.
     func isConfigured(_ provider: STTProvider) -> Bool {
         Self.isConfigured(provider, deepgramKey: deepgramAPIKey)
     }
@@ -353,7 +353,7 @@ class AppState: ObservableObject {
     /// write to is the user's real one.
     nonisolated static func isConfigured(_ provider: STTProvider, deepgramKey: String) -> Bool {
         switch provider {
-        case .localWhisper: return true
+        case .ekko: return true
         case .deepgram: return !deepgramKey.isEmpty
         }
     }
@@ -371,26 +371,51 @@ class AppState: ObservableObject {
 
 // MARK: - STT Provider
 
-/// Local Whisper uploads the WAV after Stop (`LocalWhisperService`); Deepgram streams the audio while
-/// recording (`DeepgramStream`).
+/// Ekko uploads the WAV after Stop (`EkkoService`); Deepgram streams the audio while recording
+/// (`DeepgramStream`).
 enum STTProvider: String, CaseIterable, Identifiable, Codable {
-    case localWhisper     = "local_whisper"
+    case ekko             = "ekko"
     case deepgram         = "deepgram"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .localWhisper:    return "Local Whisper"
+        case .ekko:            return "Ekko"
         case .deepgram:        return "Deepgram Nova-3"
         }
     }
 
     var description: String {
         switch self {
-        case .localWhisper:    return "Self-hosted Whisper endpoint"
+        case .ekko:            return "Ekko, the private speech-to-text server on the home lab (no key, audio not kept)"
         case .deepgram:        return "Deepgram streaming — the text is ready the moment you stop"
         }
+    }
+}
+
+// MARK: - Ekko Language
+
+/// The language Ekko is told to expect. Auto-detect sends none, which is what Ekko wants for mixed
+/// Chinese and English.
+enum EkkoLanguage: String, CaseIterable, Identifiable {
+    case auto    = "auto"
+    case chinese = "zh"
+    case english = "en"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto:    return "Auto-detect (Chinese + English)"
+        case .chinese: return "Chinese"
+        case .english: return "English"
+        }
+    }
+
+    /// The `language` form field, or nil to leave it out. Nonisolated for `EkkoService.multipartBody`.
+    nonisolated var code: String? {
+        self == .auto ? nil : rawValue
     }
 }
 

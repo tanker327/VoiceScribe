@@ -111,7 +111,7 @@ class AudioRecorderService: ObservableObject {
             interleaved: false
         )
 
-        // Install tap - downsample to 16kHz mono for Whisper
+        // Install tap - downsample to 16kHz mono, the format Ekko and Deepgram expect
         guard let desiredFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false) else {
             throw RecorderError.formatNotSupported
         }
