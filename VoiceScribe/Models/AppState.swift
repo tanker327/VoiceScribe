@@ -72,6 +72,8 @@ class AppState: ObservableObject {
     }
 
     // --- Ekko (used when sttProvider == .ekko) ---
+    // Its own keys: the removed Local Whisper settings (localWhisperHost/Port/Path/Model, sttLanguage)
+    // are left in UserDefaults but never read, so Whisperapy's port 8000 or language `en` cannot reach Ekko.
     /// Ekko on power-linux-4090, over Tailscale by default (the LAN address 192.168.10.7 works at home).
     @Published var ekkoHost: String = "100.91.237.44" {
         didSet { UserDefaults.standard.set(ekkoHost, forKey: "ekkoHost") }
@@ -257,12 +259,6 @@ class AppState: ObservableObject {
         }
     }
 
-    /// Settings of the removed Local Whisper (Whisperapy) provider. Ekko has its own keys, so none of
-    /// them (port 8000, `/api/transcribe`, `whisper-large-v3`, language `en`) can leak into its requests.
-    nonisolated static let removedLocalWhisperKeys = [
-        "localWhisperHost", "localWhisperPort", "localWhisperPath", "localWhisperModel", "sttLanguage"
-    ]
-
     /// Migrate old display-string enum raw values to stable identifiers, and removed providers to their replacement
     private static func migrateEnumValues(_ defaults: UserDefaults) {
         let sttMap = [
@@ -278,10 +274,6 @@ class AppState: ObservableObject {
         if let old = defaults.string(forKey: "sttProvider"), let new = sttMap[old] {
             defaults.set(new, forKey: "sttProvider")
             print("[Migration] sttProvider: \(old) -> \(new)")
-        }
-        for key in removedLocalWhisperKeys where defaults.object(forKey: key) != nil {
-            defaults.removeObject(forKey: key)
-            print("[Migration] removed the Local Whisper setting \(key)")
         }
 
         let aiMap = [

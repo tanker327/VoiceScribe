@@ -23,7 +23,7 @@ Measured from the Mac on 2026-12-11: `/healthz` 200 on both addresses; 1 s of si
 
 ## PR 1: batch transcription (done)
 
-- `STTProvider.ekko` (`"ekko"`) replaces `.localWhisper`; `migrateEnumValues` maps `local_whisper` and the older removed providers to it, and deletes the Local Whisper keys.
+- `STTProvider.ekko` (`"ekko"`) replaces `.localWhisper`; `migrateEnumValues` maps `local_whisper` and the older removed providers to it. Ekko's settings use new keys; the Local Whisper keys are no longer read (not deleted).
 - `AppState`: `ekkoHost`, `ekkoPort`, `ekkoLanguage`, `ekkoKeywords`, `ekkoBaseURL`, `ekkoKeywordList`, `ekkoHealthError`. `termList` is shared with Deepgram's keyterms.
 - `EkkoService` (was `LocalWhisperService`): request, health check, Settings' silent test, and the static seams the unit tests use.
 - Settings: "Ekko Server" (host, port, Test Connection) and "Recognition" (language, keywords).

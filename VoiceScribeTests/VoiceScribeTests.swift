@@ -898,16 +898,6 @@ struct STTProviderPersistenceTests {
         #expect(defaults.string(forKey: "sttProvider") == "ekko")
     }
 
-    /// Whisperapy's port, path, model and language must not reach Ekko, so they are deleted at launch.
-    @Test func localWhisperSettingsAreRemoved() {
-        let defaults = UserDefaults.standard
-        defaults.set("8000", forKey: "localWhisperPort")
-        defaults.set("en", forKey: "sttLanguage")
-        _ = AppState()
-        for key in AppState.removedLocalWhisperKeys {
-            #expect(defaults.object(forKey: key) == nil, "\(key)")
-        }
-    }
 
     @Test func aSavedProviderSurvivesARelaunch() {
         let defaults = UserDefaults.standard
