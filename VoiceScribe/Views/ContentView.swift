@@ -660,13 +660,23 @@ struct ContentView: View {
         }
     }
 
+    enum LiveStreamKind { case deepgram, ekko }
+
+    /// Which stream a recording gets, or nil when the provider uploads after Stop. Internal (not
+    /// private) for the unit tests.
+    nonisolated static func liveStreamKind(_ provider: STTProvider, ekkoMode: EkkoMode) -> LiveStreamKind? {
+        switch provider {
+        case .deepgram: return .deepgram
+        case .ekko:     return ekkoMode == .stream ? .ekko : nil
+        }
+    }
+
     /// The stream for this recording, or nil when the provider uploads after Stop.
     private func makeLiveStream() throws -> (any LiveTranscriptionStream)? {
-        switch appState.sttProvider {
-        case .deepgram:
-            return try makeDeepgramStream()
-        case .ekko:
-            return appState.ekkoMode == .stream ? try makeEkkoStream() : nil
+        switch Self.liveStreamKind(appState.sttProvider, ekkoMode: appState.ekkoMode) {
+        case .deepgram: return try makeDeepgramStream()
+        case .ekko:     return try makeEkkoStream()
+        case nil:       return nil
         }
     }
 
@@ -682,6 +692,12 @@ struct ContentView: View {
             liveDimmedLength = 0
             appState.statusMessage = "Live text stopped; the recording will be transcribed after Stop"
             print("[Ekko] Live text interrupted: \(error.localizedDescription)")
+        }
+        stream.onUploadStarted = {
+            // The stream failed after Stop: the upload is the progress now, so show it.
+            liveStreamInterrupted = true
+            liveDimmedLength = 0
+            appState.statusMessage = Self.stopStatus(hasStream: true, interrupted: true)
         }
         return stream
     }
@@ -701,10 +717,24 @@ struct ContentView: View {
 
     /// Whether the selected provider shows its transcript while recording (and while finalizing).
     private var showsLiveText: Bool {
-        switch appState.sttProvider {
-        case .deepgram: return appState.deepgramLiveTranscript
-        case .ekko:     return appState.ekkoMode == .stream && appState.ekkoLiveTranscript
+        Self.showsLiveText(appState.sttProvider, ekkoMode: appState.ekkoMode,
+                           ekkoLiveTranscript: appState.ekkoLiveTranscript,
+                           deepgramLiveTranscript: appState.deepgramLiveTranscript)
+    }
+
+    /// Internal (not private) for the unit tests.
+    nonisolated static func showsLiveText(_ provider: STTProvider, ekkoMode: EkkoMode,
+                                          ekkoLiveTranscript: Bool, deepgramLiveTranscript: Bool) -> Bool {
+        switch provider {
+        case .deepgram: return deepgramLiveTranscript
+        case .ekko:     return ekkoMode == .stream && ekkoLiveTranscript
         }
+    }
+
+    /// The status after Stop: a working stream is finalizing; an upload (no stream, or a stream that
+    /// failed) is transcribing. Internal (not private) for the unit tests.
+    nonisolated static func stopStatus(hasStream: Bool, interrupted: Bool) -> String {
+        hasStream && !interrupted ? "Finalizing…" : "Transcribing…"
     }
 
     /// True while a live transcript is on screen and still good: the loading overlay stays hidden.
@@ -743,7 +773,7 @@ struct ContentView: View {
         let stream = liveStream
         appState.isRecording = false
         appState.isTranscribing = true
-        appState.statusMessage = stream == nil || liveStreamInterrupted ? "Transcribing…" : "Finalizing…"
+        appState.statusMessage = Self.stopStatus(hasStream: stream != nil, interrupted: liveStreamInterrupted)
 
         transcriptionTask?.cancel()
         transcriptionTask = Task {

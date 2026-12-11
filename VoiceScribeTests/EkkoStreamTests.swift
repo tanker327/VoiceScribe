@@ -20,10 +20,15 @@ final class FakeEkkoSocket: EkkoSocket {
     private(set) var closeCount = 0
     /// Called for each text frame the stream sends, e.g. to answer `stop`.
     var onText: ((String) -> Void)?
+    /// Opens on a later turn by itself, for code that connects and streams in one call (`testConnection`).
+    var opensByItself = false
 
     func connect(to url: URL, delegate: EkkoSocketDelegate) {
         self.url = url
         self.delegate = delegate
+        if opensByItself {
+            Task { @MainActor [weak self] in self?.delegate?.socketDidOpen() }
+        }
     }
 
     func send(text: String) {
@@ -108,7 +113,7 @@ struct EkkoStreamTests {
         #expect(socket.frames == [.text(start), .data(100), .data(200), .data(300)])
     }
 
-    /// A 16 kHz Bluetooth microphone gives 256 ms tap buffers; Ekko wants frames of at most 100 ms.
+    /// A tap buffer can be up to 256 ms if the input runs at 16 kHz; Ekko wants frames of at most 100 ms.
     @Test func longChunksAreSlicedInto100msFrames() throws {
         let socket = FakeEkkoSocket()
         let stream = try makeStream(socket, UploadSpy())
@@ -325,6 +330,76 @@ struct EkkoStreamTests {
         receive(socket, #"{"type":"error","code":"engine_error","message":"x"}"#)
         #expect(try await finishing.value == "uploaded text")
         #expect(interrupted == 0)
+    }
+
+    @Test func theUploadIsSignaledOnlyWhenItHappensAndBeforeItStarts() async throws {
+        let socket = FakeEkkoSocket()
+        let spy = UploadSpy()
+        let stream = try makeStream(socket, spy, timeout: .milliseconds(100))
+        var filesWhenSignaled: [Int] = []
+        stream.onUploadStarted = { filesWhenSignaled.append(spy.files.count) }
+        stream.connect()
+        socket.delegate?.socketDidOpen()
+        _ = try await stream.finish(fallbackFile: file)   // no close: times out, then uploads
+        #expect(filesWhenSignaled == [0], "signaled once, before the upload")
+
+        let cleanSocket = FakeEkkoSocket()
+        let clean = try makeStream(cleanSocket, UploadSpy())
+        var signaled = 0
+        clean.onUploadStarted = { signaled += 1 }
+        clean.connect()
+        cleanSocket.delegate?.socketDidOpen()
+        cleanSocket.answerStop(withFinals: [(1, "Fine.")])
+        _ = try await clean.finish(fallbackFile: file)
+        #expect(signaled == 0)
+    }
+
+    // MARK: Test Connection
+
+    @Test func testConnectionPassesOnACleanCloseWithNoMessages() async throws {
+        let socket = FakeEkkoSocket()
+        socket.opensByItself = true
+        socket.answerStop()
+        try await EkkoStream.testConnection(baseURL: "http://100.91.237.44:8100", language: .chinese,
+                                            keywords: ["Brewer"], removeFillers: false, socket: socket)
+        let start = EkkoStream.startMessage(language: .chinese, keywords: ["Brewer"], removeFillers: false)
+        #expect(socket.frames.first == .text(start), "the settings under test go in the start message")
+        #expect(socket.frames.filter { $0 == .data(3_200) }.count == 10, "1 s of silence in 100 ms frames")
+        #expect(socket.frames.last == .text(Self.stop))
+    }
+
+    @Test func testConnectionThrowsTheErrorFrame() async throws {
+        let socket = FakeEkkoSocket()
+        socket.opensByItself = true
+        socket.onText = { [weak socket] text in
+            guard text.contains("\"start\"") else { return }
+            Task { @MainActor in
+                socket?.delegate?.socketDidReceive(#"{"type":"error","code":"bad_request","message":"sample_rate"}"#)
+            }
+        }
+        await #expect(throws: EkkoStreamError.server(code: "bad_request", message: "sample_rate", retryAfter: nil)) {
+            try await EkkoStream.testConnection(baseURL: "http://100.91.237.44:8100", language: .auto,
+                                                keywords: [], removeFillers: true, socket: socket)
+        }
+    }
+
+    @Test func testConnectionThrowsARefusedHandshake() async throws {
+        let socket = FakeEkkoSocket()
+        let testing = Task {
+            try await EkkoStream.testConnection(baseURL: "http://100.91.237.44:8100", language: .auto,
+                                                keywords: [], removeFillers: true, socket: socket)
+        }
+        for _ in 0..<500 where socket.delegate == nil { try await Task.sleep(for: .milliseconds(10)) }
+        socket.delegate?.socketDidEnd(closeCode: 0, httpStatus: 404, error: URLError(.badServerResponse))
+        await #expect(throws: EkkoStreamError.handshake(statusCode: 404)) { try await testing.value }
+    }
+
+    @Test func testConnectionThrowsWhenTheServerNeverAnswers() async throws {
+        await #expect(throws: EkkoStreamError.connectionLost("timed out while connecting")) {
+            try await EkkoStream.testConnection(baseURL: "http://100.91.237.44:8100", language: .auto,
+                                                keywords: [], removeFillers: true, socket: FakeEkkoSocket(),
+                                                finishTimeout: .milliseconds(100))
+        }
     }
 
     // MARK: Cancel

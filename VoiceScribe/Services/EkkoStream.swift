@@ -21,6 +21,9 @@ final class EkkoStream: LiveTranscriptionStream, EkkoSocketDelegate {
     var onUpdate: ((TranscriptAccumulator) -> Void)?
     /// Called once if the stream fails while recording. The recording goes on; Stop uploads it.
     var onInterrupted: ((EkkoStreamError) -> Void)?
+    /// Called after Stop when the stream failed and the recording is about to be uploaded, so the
+    /// UI can stop saying "Finalizing…". Not cleared when the socket closes.
+    var onUploadStarted: (() -> Void)?
 
     /// Why the stream failed, if it did.
     private(set) var failure: EkkoStreamError?
@@ -89,6 +92,7 @@ final class EkkoStream: LiveTranscriptionStream, EkkoSocketDelegate {
         let streamed = await finishStreaming()
         guard !wasCancelled, let failure else { return streamed }
         print("[Ekko] Stream failed (\(failure.localizedDescription)); uploading the recording instead")
+        onUploadStarted?()
         return try await fallback(fallbackFile)
     }
 
@@ -103,10 +107,13 @@ final class EkkoStream: LiveTranscriptionStream, EkkoSocketDelegate {
     /// Streams one second of silence and stops. Ekko answers a good `start` with no message and a
     /// clean close, and a bad one with an error frame, so this checks the address and every setting.
     /// Used by Settings' Test Connection (it takes one of Ekko's 4 live slots for about a second).
+    /// `socket` and `finishTimeout` are for the unit tests.
     static func testConnection(baseURL: String, language: EkkoLanguage, keywords: [String],
-                               removeFillers: Bool) async throws {
+                               removeFillers: Bool, socket: EkkoSocket? = nil,
+                               finishTimeout: Duration = .seconds(5)) async throws {
         let stream = try EkkoStream(baseURL: baseURL, language: language, keywords: keywords,
-                                    removeFillers: removeFillers, fallback: { _ in "" })
+                                    removeFillers: removeFillers, socket: socket,
+                                    finishTimeout: finishTimeout, fallback: { _ in "" })
         stream.connect()
         stream.send(Data(count: 32_000))   // 1 s of 16 kHz PCM16 silence, sliced into 100 ms frames
         _ = await stream.finishStreaming()
@@ -275,8 +282,8 @@ final class EkkoStream: LiveTranscriptionStream, EkkoSocketDelegate {
     }
 
     /// Splits a recorder chunk into frames of at most `maxFrameBytes` (whole 16-bit samples). A
-    /// 4096-frame tap buffer is about 85–93 ms at 44.1–48 kHz but up to 256 ms from a 16 kHz
-    /// Bluetooth microphone.
+    /// 4096-frame tap buffer is about 85–93 ms at 44.1–48 kHz, but can be up to 256 ms if the
+    /// input runs at 16 kHz (some Bluetooth headsets; not measured).
     nonisolated static func frames(of chunk: Data, maxBytes: Int = maxFrameBytes) -> [Data] {
         let size = max(2, maxBytes - maxBytes % 2)
         return stride(from: 0, to: chunk.count, by: size).map { start in

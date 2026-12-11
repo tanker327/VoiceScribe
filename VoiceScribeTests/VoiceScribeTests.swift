@@ -963,6 +963,33 @@ struct STTBadgeTests {
 }
 
 
+// MARK: - Live stream choice in ContentView
+
+struct LiveStreamChoiceTests {
+
+    @Test func whichStreamARecordingGets() {
+        #expect(ContentView.liveStreamKind(.ekko, ekkoMode: .stream) == .ekko)
+        #expect(ContentView.liveStreamKind(.ekko, ekkoMode: .upload) == nil, "upload mode streams nothing")
+        #expect(ContentView.liveStreamKind(.deepgram, ekkoMode: .upload) == .deepgram, "Ekko's mode does not affect Deepgram")
+        #expect(ContentView.liveStreamKind(.deepgram, ekkoMode: .stream) == .deepgram)
+    }
+
+    @Test func whetherTheTranscriptShowsWhileRecording() {
+        #expect(ContentView.showsLiveText(.ekko, ekkoMode: .stream, ekkoLiveTranscript: true, deepgramLiveTranscript: false))
+        #expect(!ContentView.showsLiveText(.ekko, ekkoMode: .stream, ekkoLiveTranscript: false, deepgramLiveTranscript: true))
+        #expect(!ContentView.showsLiveText(.ekko, ekkoMode: .upload, ekkoLiveTranscript: true, deepgramLiveTranscript: true),
+                "nothing to show without a stream")
+        #expect(ContentView.showsLiveText(.deepgram, ekkoMode: .upload, ekkoLiveTranscript: false, deepgramLiveTranscript: true))
+        #expect(!ContentView.showsLiveText(.deepgram, ekkoMode: .stream, ekkoLiveTranscript: true, deepgramLiveTranscript: false))
+    }
+
+    @Test func statusAfterStop() {
+        #expect(ContentView.stopStatus(hasStream: true, interrupted: false) == "Finalizing…")
+        #expect(ContentView.stopStatus(hasStream: true, interrupted: true) == "Transcribing…", "a failed stream uploads")
+        #expect(ContentView.stopStatus(hasStream: false, interrupted: false) == "Transcribing…")
+    }
+}
+
 // MARK: - Recorded text in the editor
 
 struct RecordedTextTests {
